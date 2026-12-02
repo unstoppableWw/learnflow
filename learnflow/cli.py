@@ -1,28 +1,6 @@
 """LearnFlow Lite 命令行入口。
 
-命令格式::
-
-    python -m learnflow [--db PATH] [--course FILE] [--modes DIR] [--llm demo|qwen] <命令>
-
-常用调用示例::
-
-    # 1. 新建会话（stdout 仅输出一行 session_id，方便脚本捕获）
-    python -m learnflow start s1 cells course
-
-    # 2. 发送学生消息（输出模型回复及当前步骤）
-    python -m learnflow say <SESSION_ID> "开始学习"
-    python -m learnflow say <SESSION_ID> "B"
-
-    # 3. 查看会话状态与对话历史
-    python -m learnflow state <SESSION_ID>
-    python -m learnflow history <SESSION_ID>
-
-    # 4. 切换通义千问模型（需先配置环境变量 DASHSCOPE_API_KEY）
-    python -m learnflow --llm qwen say <SESSION_ID> "帮我讲讲细胞膜"
-
-    # 5. 在 Python 代码或单元测试中直接调用
-    from learnflow.cli import main
-    exit_code = main(["--db", "test.db", "start", "s1", "cells", "course"])
+python -m learnflow [--db PATH] [--course FILE] [--modes DIR] [--llm demo|qwen] <命令>
 """
 from __future__ import annotations
 

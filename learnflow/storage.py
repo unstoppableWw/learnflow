@@ -6,31 +6,6 @@
    既天然线程安全（不会跨线程共享 sqlite3.Connection），也不会阻塞其他会话；
 3. 每轮结束通过 commit_turn() 在单个 BEGIN IMMEDIATE 事务中原子落盘：
    会话新状态 + 学生/助手成对历史消息 + client_msg_id 幂等结果。
-
-调用示例::
-
-    from datetime import datetime, timezone
-    from learnflow.models import Message, Reply, SessionState
-    from learnflow.storage import Storage
-
-    store = Storage("learnflow.db")
-    st = SessionState(
-        session_id="sid-1", student_id="s1", lesson_id="cells", mode="course",
-        step="explain", done=False, correct_count=0, wrong_count=0,
-        pending_question=None, asked=(),
-    )
-    store.create_session(st)
-
-    # 原子提交一轮对话结果
-    now = datetime.now(timezone.utc)
-    store.commit_turn(
-        state=st,
-        student_msg=Message("student", "开始", now),
-        assistant_msg=Message("assistant", "好的", now),
-        client_msg_id="msg-001",
-        reply=Reply(text="好的", step="explain", done=False),
-    )
-    assert store.get_cached_reply("sid-1", "msg-001").text == "好的"
 """
 from __future__ import annotations
 

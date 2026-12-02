@@ -8,16 +8,6 @@
 为什么需要“两层锁”叠加？
 - 仅文件锁不够：同一进程内多线程共用进程表，部分平台文件锁对同进程多线程不互斥；
 - 仅线程锁不够：不同操作系统进程内存隔离，threading.Lock 跨进程完全无效。
-
-调用示例::
-
-    from pathlib import Path
-    from learnflow.locks import session_lock
-
-    with session_lock(Path("learnflow.db"), "session-123"):
-        # 此代码块内对 session-123 享有跨线程 + 跨进程独占权
-        # 其他 session_id（如 session-456）不受阻塞，可同时并发执行
-        ...
 """
 from __future__ import annotations
 

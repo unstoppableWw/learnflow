@@ -9,32 +9,6 @@
    - 被拒绝的工具不执行，但仍返回对应 tool_call_id 的 role="tool" 消息；
    - 任意一次模型调用抛异常时，直接抛 TurnFailed，数据库零改动（天然全回滚）；
 5. 全部成功后，在单事务中原子提交新状态 + 两条对话历史 + 幂等缓存。
-
-调用示例::
-
-    from learnflow.clock import SystemClock
-    from learnflow.engine import Engine, TurnFailed
-    from learnflow.llm import DemoLLM
-    from learnflow.models import Course
-    from learnflow.modes import load_mode
-
-    course = Course.load("samples/cell_biology.json")
-    modes = {
-        "course": load_mode("samples/modes/course.json"),
-        "pretest": load_mode("samples/modes/pretest.json"),
-    }
-    engine = Engine("learnflow.db", course, modes, DemoLLM(), SystemClock())
-    try:
-        sid = engine.start_session("student-1", "cells", "course")
-        # 携带 client_msg_id 可安全重放，不会重复扣步或重复记历史
-        reply = engine.handle_message(sid, "开始学习", client_msg_id="req-001")
-        print(reply.step, reply.executed_tools, reply.text)
-        print(engine.state(sid))
-        print(engine.history(sid))
-    except TurnFailed as exc:
-        print("本轮失败，状态已保持原样，可重试:", exc)
-    finally:
-        engine.close()
 """
 from __future__ import annotations
 

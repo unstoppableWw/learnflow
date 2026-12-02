@@ -2,33 +2,6 @@
 
 本模块负责将 JSON 文件或 dict 格式的学习方式配置解析为强类型对象 `Mode`，
 并在运行前拦截一切非法配置（结构错误、工具越权、孤岛步骤、无出口死循环等）。
-
-调用示例::
-
-    from learnflow.modes import load_mode, ModeConfigError
-
-    # 1. 从 JSON 文件加载
-    mode = load_mode("samples/modes/course.json")
-    print(mode.name, mode.start, mode.steps["explain"].tools)
-
-    # 2. 从字典动态加载（可用于自定义学习方式校验）
-    custom = load_mode({
-        "name": "quick_quiz",
-        "start": "quiz",
-        "steps": {
-            "quiz": {
-                "tools": ["ask_question", "grade_answer"],
-                "next": [{"when": {"correct_count": 1}, "to": "done"}],
-            },
-            "done": {"tools": [], "next": []},
-        },
-    })
-
-    # 3. 非法配置会抛出 ModeConfigError（继承自 ValueError）
-    try:
-        load_mode({"name": "", "start": "a", "steps": {}})
-    except ModeConfigError as exc:
-        print("配置不合法:", exc)
 """
 from __future__ import annotations
 
