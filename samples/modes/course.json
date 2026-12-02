@@ -1,0 +1,51 @@
+{
+  "name": "course",
+  "start": "explain",
+  "steps": {
+    "explain": {
+      "tools": [
+        "explain"
+      ],
+      "next": [
+        {
+          "when": {
+            "after_tool": "explain"
+          },
+          "to": "practice"
+        }
+      ]
+    },
+    "practice": {
+      "tools": [
+        "ask_question",
+        "grade_answer"
+      ],
+      "next": [
+        {
+          "when": {
+            "correct_count": 2
+          },
+          "to": "review"
+        }
+      ]
+    },
+    "review": {
+      "tools": [
+        "ask_question",
+        "grade_answer"
+      ],
+      "next": [
+        {
+          "when": {
+            "correct_count": 1
+          },
+          "to": "done"
+        }
+      ]
+    },
+    "done": {
+      "tools": [],
+      "next": []
+    }
+  }
+}

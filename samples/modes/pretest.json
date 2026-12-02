@@ -1,0 +1,57 @@
+{
+  "name": "pretest",
+  "start": "pretest",
+  "steps": {
+    "pretest": {
+      "tools": [
+        "ask_question",
+        "grade_answer"
+      ],
+      "next": [
+        {
+          "when": {
+            "wrong_count": 1
+          },
+          "to": "explain"
+        },
+        {
+          "when": {
+            "correct_count": 2
+          },
+          "to": "done"
+        }
+      ]
+    },
+    "explain": {
+      "tools": [
+        "explain"
+      ],
+      "next": [
+        {
+          "when": {
+            "after_tool": "explain"
+          },
+          "to": "practice"
+        }
+      ]
+    },
+    "practice": {
+      "tools": [
+        "ask_question",
+        "grade_answer"
+      ],
+      "next": [
+        {
+          "when": {
+            "correct_count": 2
+          },
+          "to": "done"
+        }
+      ]
+    },
+    "done": {
+      "tools": [],
+      "next": []
+    }
+  }
+}
