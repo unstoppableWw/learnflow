@@ -1,9 +1,186 @@
-"""命令行。待实现。
+"""命令行。
 
 python -m learnflow [--db PATH] [--course FILE] [--modes DIR] [--llm demo|qwen] <命令>
 """
 from __future__ import annotations
 
+import argparse
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+from .clock import SystemClock
+from .engine import Engine, TurnFailed
+from .llm import DemoLLM, LLMClient, LLMError, QwenLLM
+from .models import Course
+from .modes import Mode, ModeConfigError, load_mode
+
+
+class CLIError(Exception):
+    """可预期的命令行业务错误（打印友好提示到 stderr，不打印 traceback）。"""
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m learnflow",
+        description="LearnFlow Lite 学习方式引擎命令行工具",
+    )
+    parser.add_argument("--db", default="learnflow.db", help="数据库文件路径（默认: learnflow.db）")
+    parser.add_argument(
+        "--course",
+        default="samples/cell_biology.json",
+        help="课程 JSON 文件路径（默认: samples/cell_biology.json）",
+    )
+    parser.add_argument(
+        "--modes",
+        default="samples/modes",
+        help="学习方式配置目录（默认: samples/modes）",
+    )
+    parser.add_argument(
+        "--llm",
+        choices=("demo", "qwen"),
+        default="demo",
+        help="使用的模型后端（默认: demo）",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_start = sub.add_parser("start", help="新建一个学习会话")
+    p_start.add_argument("student", help="学生 ID")
+    p_start.add_argument("lesson_id", help="课程节 ID")
+    p_start.add_argument("mode", help="学习方式名称")
+
+    p_say = sub.add_parser("say", help="向会话发送一条学生消息")
+    p_say.add_argument("session_id", help="会话 ID")
+    p_say.add_argument("text", help="学生说的话")
+
+    p_state = sub.add_parser("state", help="查看会话当前状态")
+    p_state.add_argument("session_id", help="会话 ID")
+
+    p_history = sub.add_parser("history", help="查看会话对话历史")
+    p_history.add_argument("session_id", help="会话 ID")
+
+    return parser
+
+
+def _load_course(path_str: str) -> Course:
+    path = Path(path_str)
+    if not path.is_file():
+        raise CLIError(f"课程文件不存在: {path}")
+    try:
+        return Course.load(path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as e:
+        raise CLIError(f"课程文件加载失败 ({path}): {e}") from e
+
+
+def _load_modes_dir(dir_str: str) -> dict[str, Mode]:
+    modes_dir = Path(dir_str)
+    if not modes_dir.is_dir():
+        raise CLIError(f"学习方式目录不存在: {modes_dir}")
+    json_files = sorted(modes_dir.glob("*.json"))
+    if not json_files:
+        raise CLIError(f"学习方式目录中没有找到 *.json 配置文件: {modes_dir}")
+    modes: dict[str, Mode] = {}
+    for file_path in json_files:
+        try:
+            mode = load_mode(file_path)
+        except ModeConfigError as e:
+            raise CLIError(f"学习方式配置不合法 ({file_path}): {e}") from e
+        if mode.name in modes:
+            raise CLIError(f"存在重名的学习方式配置: {mode.name!r} ({file_path})")
+        modes[mode.name] = mode
+    return modes
+
+
+def _build_llm(kind: str) -> LLMClient:
+    if kind == "demo":
+        return DemoLLM()
+    if kind == "qwen":
+        try:
+            return QwenLLM()
+        except LLMError as e:
+            raise CLIError(f"无法初始化 QwenLLM: {e}") from e
+    raise CLIError(f"不支持的模型类型: {kind!r}")
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    course = _load_course(args.course)
+    modes = _load_modes_dir(args.modes)
+    llm = _build_llm(args.llm)
+
+    engine = Engine(args.db, course, modes, llm, SystemClock())
+    try:
+        if args.command == "start":
+            try:
+                course.lesson(args.lesson_id)
+            except KeyError as e:
+                raise CLIError(f"课程节不存在: {args.lesson_id!r}") from e
+            if args.mode not in modes:
+                raise CLIError(f"学习方式不存在: {args.mode!r}（可用: {', '.join(sorted(modes))}）")
+            session_id = engine.start_session(args.student, args.lesson_id, args.mode)
+            print(session_id)
+            return 0
+
+        if args.command == "say":
+            try:
+                reply = engine.handle_message(args.session_id, args.text)
+            except KeyError as e:
+                raise CLIError(f"会话不存在: {args.session_id!r}") from e
+            except TurnFailed as e:
+                raise CLIError(f"处理消息失败: {e}") from e
+            if reply.text:
+                print(reply.text)
+            status = f"[step: {reply.step}{' | done' if reply.done else ''}]"
+            print(status)
+            return 0
+
+        if args.command == "state":
+            try:
+                st = engine.state(args.session_id)
+            except KeyError as e:
+                raise CLIError(f"会话不存在: {args.session_id!r}") from e
+            print(f"session_id: {st.session_id}")
+            print(f"student_id: {st.student_id}")
+            print(f"lesson_id: {st.lesson_id}")
+            print(f"mode: {st.mode}")
+            print(f"step: {st.step}")
+            print(f"done: {st.done}")
+            print(f"correct_count: {st.correct_count}")
+            print(f"wrong_count: {st.wrong_count}")
+            print(f"pending_question: {st.pending_question or '-'}")
+            print(f"asked: {', '.join(st.asked) if st.asked else '-'}")
+            return 0
+
+        if args.command == "history":
+            try:
+                msgs = engine.history(args.session_id)
+            except KeyError as e:
+                raise CLIError(f"会话不存在: {args.session_id!r}") from e
+            if not msgs:
+                print("(暂无对话记录)")
+                return 0
+            for m in msgs:
+                print(f"[{m.at.isoformat()}] {m.role}: {m.text}")
+            return 0
+
+        raise CLIError(f"未知命令: {args.command!r}")
+    finally:
+        engine.close()
+
 
 def main(argv: list[str] | None = None) -> int:
-    raise NotImplementedError
+    parser = _build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return int(e.code) if isinstance(e.code, int) else 1
+
+    try:
+        return _run_command(args)
+    except CLIError as e:
+        print(f"错误: {e}", file=sys.stderr)
+        return 1
+    except (OSError, sqlite3.Error, ValueError, KeyError, LLMError, TurnFailed, ModeConfigError) as e:
+        print(f"错误: {e}", file=sys.stderr)
+        return 1
