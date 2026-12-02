@@ -398,3 +398,68 @@ def test_end_to_end_course_flow_with_demo_llm(tmp_path):
     assert r4.step == "done"
     assert r4.done is True
     assert engine.state(sid).done is True
+    # asked 跨步骤累计：practice 出了 q1, q2，review 出了 q3
+    assert engine.state(sid).asked == ("cells-q1", "cells-q2", "cells-q3")
+
+
+def test_done_session_continues_and_rejects_any_tool(tmp_path):
+    course, _ = _load_fixtures()
+    free_done = load_mode({
+        "name": "short",
+        "start": "s1",
+        "steps": {
+            "s1": {"tools": ["explain"], "next": [{"when": {"after_tool": "explain"}, "to": "done"}]},
+            "done": {"tools": [], "next": []},
+        },
+    })
+    llm = ScriptedLLM([
+        LLMResponse(tool_calls=(ToolCall("c1", "explain", {}),)),
+        LLMResponse(text="进入终点"),
+        # 终点后学生继续提问，模型执意调用 explain -> 必须被拒绝
+        LLMResponse(tool_calls=(ToolCall("c2", "explain", {}),)),
+        LLMResponse(text="终点照常回复"),
+    ])
+    engine = Engine(tmp_path / "done_chat.db", course, {"short": free_done}, llm, SteppingClock())
+    sid = engine.start_session("s1", "cells", "short")
+
+    r1 = engine.handle_message(sid, "开始")
+    assert r1.done is True and r1.step == "done"
+
+    r2 = engine.handle_message(sid, "还能再聊吗？")
+    assert r2.done is True
+    assert r2.step == "done"
+    assert r2.text == "终点照常回复"
+    assert r2.executed_tools == ()
+    assert r2.rejected_tools == ("explain",)
+    assert len(engine.history(sid)) == 4
+
+
+def test_first_matching_next_rule_wins(tmp_path):
+    course, _ = _load_fixtures()
+    priority_mode = load_mode({
+        "name": "prio",
+        "start": "s1",
+        "steps": {
+            "s1": {
+                "tools": ["ask_question", "grade_answer"],
+                "next": [
+                    {"when": {"after_tool": "grade_answer"}, "to": "first_target"},
+                    {"when": {"correct_count": 1}, "to": "second_target"},
+                ],
+            },
+            "first_target": {"tools": [], "next": []},
+            "second_target": {"tools": [], "next": []},
+        },
+    })
+    llm = ScriptedLLM([
+        LLMResponse(tool_calls=(ToolCall("a1", "ask_question", {}),)),
+        LLMResponse(text="出题"),
+        LLMResponse(tool_calls=(ToolCall("g1", "grade_answer", {"choice": "B"}),)),
+        LLMResponse(text="判分"),
+    ])
+    engine = Engine(tmp_path / "prio.db", course, {"prio": priority_mode}, llm, SteppingClock())
+    sid = engine.start_session("s1", "cells", "prio")
+    engine.handle_message(sid, "出题")
+    r = engine.handle_message(sid, "B")
+    assert r.step == "first_target"
+

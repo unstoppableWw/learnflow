@@ -86,6 +86,37 @@ def test_cli_error_cases_no_traceback(tmp_path, capsys, monkeypatch):
     err = capsys.readouterr().err
     assert "DASHSCOPE_API_KEY" in err and "Traceback" not in err
 
+    # 空学习方式目录
+    empty_modes = tmp_path / "empty_modes"
+    empty_modes.mkdir()
+    rc = main(["--db", db, "--modes", str(empty_modes), "start", "s1", "cells", "course"])
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert err.strip() and "Traceback" not in err
+
+    # 损坏的课程 JSON 文件
+    bad_course = tmp_path / "bad_course.json"
+    bad_course.write_text("{bad", encoding="utf-8")
+    rc = main(["--db", db, "--course", str(bad_course), "start", "s1", "cells", "course"])
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert err.strip() and "Traceback" not in err
+
+
+def test_cli_handles_llm_turn_failure_without_traceback(tmp_path, capsys, monkeypatch):
+    from learnflow import cli as cli_mod
+    from learnflow.llm import DemoLLM
+
+    db = str(tmp_path / "fail.db")
+    assert main(["--db", db, "start", "s1", "cells", "course"]) == 0
+    sid = capsys.readouterr().out.strip()
+
+    monkeypatch.setattr(cli_mod, "_build_llm", lambda _kind: DemoLLM(fail_every=1))
+    rc = main(["--db", db, "say", sid, "你好"])
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert err.strip() and "Traceback" not in err
+
 
 def test_cli_subprocess_entrypoint(tmp_path):
     db = str(tmp_path / "sub.db")
