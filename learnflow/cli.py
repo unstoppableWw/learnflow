@@ -1,6 +1,28 @@
-"""命令行。
+"""LearnFlow Lite 命令行入口。
 
-python -m learnflow [--db PATH] [--course FILE] [--modes DIR] [--llm demo|qwen] <命令>
+命令格式::
+
+    python -m learnflow [--db PATH] [--course FILE] [--modes DIR] [--llm demo|qwen] <命令>
+
+常用调用示例::
+
+    # 1. 新建会话（stdout 仅输出一行 session_id，方便脚本捕获）
+    python -m learnflow start s1 cells course
+
+    # 2. 发送学生消息（输出模型回复及当前步骤）
+    python -m learnflow say <SESSION_ID> "开始学习"
+    python -m learnflow say <SESSION_ID> "B"
+
+    # 3. 查看会话状态与对话历史
+    python -m learnflow state <SESSION_ID>
+    python -m learnflow history <SESSION_ID>
+
+    # 4. 切换通义千问模型（需先配置环境变量 DASHSCOPE_API_KEY）
+    python -m learnflow --llm qwen say <SESSION_ID> "帮我讲讲细胞膜"
+
+    # 5. 在 Python 代码或单元测试中直接调用
+    from learnflow.cli import main
+    exit_code = main(["--db", "test.db", "start", "s1", "cells", "course"])
 """
 from __future__ import annotations
 
@@ -18,10 +40,11 @@ from .modes import Mode, ModeConfigError, load_mode
 
 
 class CLIError(Exception):
-    """可预期的命令行业务错误（打印友好提示到 stderr，不打印 traceback）。"""
+    """可预期的命令行业务错误：由 main() 统一转为友好的 stderr 提示和非零退出码，不打印 traceback。"""
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """构建命令行参数解析器，支持全局选项与 4 个子命令。"""
     parser = argparse.ArgumentParser(
         prog="python -m learnflow",
         description="LearnFlow Lite 学习方式引擎命令行工具",
@@ -65,6 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _load_course(path_str: str) -> Course:
+    """加载课程 JSON 文件，将文件缺失或格式损坏转为清晰 CLIError。"""
     path = Path(path_str)
     if not path.is_file():
         raise CLIError(f"课程文件不存在: {path}")
@@ -75,6 +99,7 @@ def _load_course(path_str: str) -> Course:
 
 
 def _load_modes_dir(dir_str: str) -> dict[str, Mode]:
+    """扫描并校验 --modes 目录下所有 *.json 学习方式配置，禁止重名。"""
     modes_dir = Path(dir_str)
     if not modes_dir.is_dir():
         raise CLIError(f"学习方式目录不存在: {modes_dir}")
@@ -94,6 +119,7 @@ def _load_modes_dir(dir_str: str) -> dict[str, Mode]:
 
 
 def _build_llm(kind: str) -> LLMClient:
+    """按 --llm 参数构造模型客户端；qwen 缺少 DASHSCOPE_API_KEY 时立即给出友好提示。"""
     if kind == "demo":
         return DemoLLM()
     if kind == "qwen":
@@ -105,6 +131,7 @@ def _build_llm(kind: str) -> LLMClient:
 
 
 def _run_command(args: argparse.Namespace) -> int:
+    """执行已解析的单个子命令并返回进程退出码（0 表示成功）。"""
     course = _load_course(args.course)
     modes = _load_modes_dir(args.modes)
     llm = _build_llm(args.llm)
@@ -112,6 +139,7 @@ def _run_command(args: argparse.Namespace) -> int:
     engine = Engine(args.db, course, modes, llm, SystemClock())
     try:
         if args.command == "start":
+            # 分别校验课节与学习方式，方便向用户精确指出哪一个不存在
             try:
                 course.lesson(args.lesson_id)
             except KeyError as e:
@@ -119,6 +147,7 @@ def _run_command(args: argparse.Namespace) -> int:
             if args.mode not in modes:
                 raise CLIError(f"学习方式不存在: {args.mode!r}（可用: {', '.join(sorted(modes))}）")
             session_id = engine.start_session(args.student, args.lesson_id, args.mode)
+            # 约定仅输出单独一行 session_id，便于 shell 变量捕获
             print(session_id)
             return 0
 
@@ -170,6 +199,14 @@ def _run_command(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """命令行主入口。
+
+    Args:
+        argv: 可选参数列表；为 None 时默认读取 sys.argv[1:]。
+
+    Returns:
+        整数退出码（0 表示成功，非零表示失败）。捕获 argparse 的 SystemExit 以方便单测直接调用。
+    """
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)
@@ -182,5 +219,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误: {e}", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error, ValueError, KeyError, LLMError, TurnFailed, ModeConfigError) as e:
+        # 兜底捕获所有可预期运行时异常，确保不向终端打印 traceback
         print(f"错误: {e}", file=sys.stderr)
         return 1
