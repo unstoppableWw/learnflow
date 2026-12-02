@@ -96,44 +96,26 @@
 
 ### 系统架构图
 
-```text
-  [手机 App / 网页端]  (携带 client_msg_id，接收 reply + ui_panel)
-          │ HTTPS / SSE
-          ▼
-  [API Gateway / 多实例无状态 Engine Worker]   (不存任何业务状态)
-     │               │                   │
-     │ 1.会话锁/幂等  │ 2.状态与错题事务    │ 3.高优队列 (令牌桶限流)
-     ▼               ▼                   ▼
-  [Redis 集群]    [PostgreSQL + pgvector]   [LLM Router / 限流网关]
-  - 会话分布式锁   - sessions (进度/步骤)     - 全局 300 RPM 令牌桶
-  - 幂等短期缓存   - messages (有序对话)      - 在线对话高优预留 220 RPM
-  - 限流令牌桶     - wrong_book (错题本)      - 离线拆课低优共享 80 RPM
-                   - courses/lessons/questions  - 超时重试 + 熔断降级
-                   - material_chunks (向量)           ▲
-                                                      │ 4.低优调用
-  [上传接口] ──存原始PDF──▶ [对象存储 OSS/S3]          │
-       │                                              │
-       └──投递任务(content_sha256)──▶ [消息队列] ──▶ [异步拆课出题 Worker]
-                                                     - 阶段1: 30s内优先产出第1课
-                                                     - 阶段2: 后台逐章补齐剩余课
-```
+![AI 学习伙伴后端技术架构](assets/architecture.png)
+
+> **核心数据落盘分工**：对话记录、学习状态机、课程题目、错题本、知识画像与向量索引存于 **PostgreSQL 16 + pgvector**；原始 PDF 材料、解析结构 JSON 与文档图片存于 **对象存储 OSS / S3**；会话分布式锁、多端 Pub/Sub 同步、300 RPM 限流计数与异步任务队列存于 **Redis Cluster**。
 
 ### 关键并发与容量问题解答
 
 1. **多端同时发消息/答题不出错**：
-   - 前端每条请求带唯一 `client_msg_id`；Worker 收到后先在 Redis 抢占 `lock:session:{sid}`（带看门狗续期，锁粒度仅限单会话，绝不阻塞其他用户）。
-   - 拿到锁后：先查幂等表 → 读 PG 当前状态到内存副本 → 调 LLM 与工具（此期间不占 DB 事务） → 成功后在 PG **单事务**原子提交“状态更新 + `student/assistant` 成对消息 + 幂等记录 + 错题本 `INSERT ... ON CONFLICT (student_id, question_id) DO UPDATE`”。
+   - 前端每条请求带唯一 `client_msg_id`；`FastAPI App Cluster` 收到后先在 Redis 抢占 `lock:session:{sid}`（带看门狗续期，锁粒度仅限单会话，绝不阻塞其他用户）。
+   - 拿到锁后：先查幂等表 → 读 PG 当前状态到内存副本 → 经 `LLM Gateway` 调模型与工具（此期间不占 DB 事务） → 成功后在 PG **单事务**原子提交“状态更新 + `student/assistant` 成对消息 + 幂等记录 + 错题本 `INSERT ... ON CONFLICT (student_id, question_id) DO UPDATE`”，并通过 Redis Pub/Sub 向双端推送同步事件。
    - 若 LLM 失败（3–10s 超时或 429），直接抛错返回，DB 零写入，客户端可用同一 `client_msg_id` 安全重试。
    - **取舍**：放弃“用数据库行锁 `SELECT FOR UPDATE` 包住 LLM 调用”，因为 2,000 人在线时 3–10 秒长事务会瞬间打满数据库连接池。
 
 2. **多进程/多机部署时，哪些状态绝对不能放进程内存**：
-   - 会话状态（`step`、`pending_question`、计数）、对话历史、幂等去重表、会话互斥锁、300 RPM 全局限流配额、异步任务进度——**全部外置至 PG / Redis**，Engine 进程完全无状态，可任意水平扩缩容。
+   - 会话状态（`step`、`pending_question`、计数）、对话历史、幂等去重表、会话互斥锁、300 RPM 全局限流配额、异步任务进度——**全部外置至 PG / Redis**，FastAPI 节点完全无状态，可任意水平扩缩容。
 
 3. **20–300 页材料拆课出题（1 分钟内开第一课 + 断点续跑 + 去重）**：
-   - **1 分钟内开课（两阶段流水线）**：上传后同步只做文件落 OSS + 计算 `SHA-256`（<2 秒）；异步 Worker 先用规则/轻量目录提取切出章节大纲，**最高优先级先完成第 1 课的讲解摘要与 4 道题**（约 20–40 秒状态切为 `READY_PARTIAL`，学生立即开学），第 2–N 课在后台低优队列陆续补齐。
+   - **1 分钟内开课（快慢隔离异步池）**：上传后同步只做文件直传 OSS + 计算 `SHA-256`（<2 秒）；`Async Worker Pool` 按快慢隔离——**Fast Worker** 优先提取目录大纲并走 `P1 首课大纲` 队列在 20–40 秒内产出第 1 课讲解与题目（状态切为 `READY_PARTIAL` 即可开课），**Heavy / AI Worker** 在后台走 `P2 后台预生` 逐章完成全量 OCR、切片入向量库与剩余课预生。
    - **防重复出题**：以 `(content_sha256, chunk_version)` 为全局唯一键建 `materials` 表；同一份材料（哪怕不同学生或重复点击上传）二次提交直接命中复用，不重复调模型。
    - **中途失败续跑**：拆课任务拆成 `material_jobs(material_id, chapter_idx, status)` 细粒度子任务，每完成一章原子标记 `DONE`；Worker 崩溃或限流失败后仅重试 `PENDING/FAILED` 章节，绝不推倒重来。
-   - **300 RPM 限流应对**：高峰 2,000 在线但每人平均 30–60 秒才发一句（实际稳态约 30–70 QPS 突发），网关用 Redis 令牌桶把 300 RPM 按**高优在线对话（保底 70%+）与低优离线拆课（弹性使用余量）**隔离，对话触发退避排队并前端 SSE 展示“思考中”，防止批量拆课把在线用户拖垮。
+   - **300 RPM 限流应对**：高峰 2,000 在线按人均 30–60 秒发一句估算仍会冲击 300 RPM 上限；`LLM Gateway` 基于 Redis 令牌桶实施**三级优先级调度（P0 实时交互 > P1 首课大纲 > P2 后台预生）**，为 P0 预留保底配额并配合熔断重试与 SSE 流式转发，防止离线拆课拖垮在线对话。
    - **取舍**：放弃“上传后同步全本拆完再让用户进课”，300 页全本拆完可能需 5–10 分钟，无法满足 1 分钟开课目标。
 
 ---
